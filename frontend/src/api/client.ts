@@ -166,7 +166,7 @@ function generateClientAssistantResponse(message: string, sessionId?: number): C
   if (isGreeting || isHelpOrIdentity) {
     return {
       session_id: sessionId || Date.now(),
-      reply: `### Hello! I am BuySmart AI, your personal shopping assistant.\n\nI can help you explore our verified hardware catalog, compare technical specifications, and make informed electronics buying decisions.\n\n**Here is what you can ask me:**\n- 💻 *"Suggest a gaming and coding laptop under ₹60,000"*\n- 📱 *"Which phone has the best camera and battery under ₹25,000?"*\n- 🎧 *"Show me top-rated noise-cancelling headphones for work"*\n- 📦 *"What is the 7-day doorstep replacement policy?"*\n- 🏷️ *"What coupon codes or discounts are available?"*\n\n> 💡 **Store Highlight**: All prepaid orders over ₹499 qualify for Free Express Shipping across India with full brand manufacturer warranty.`,
+      reply: `### Hello! I am BuySmart AI, your personal shopping assistant.\n\nI can help you explore our verified hardware catalog, compare technical specifications, and make informed electronics buying decisions.\n\n**Here is what you can ask me:**\n- 💻 *"Suggest a gaming and coding laptop under ₹60,000"*\n- 📱 *"Which phone has the best camera and battery under ₹25,000?"*\n- 🎧 *"Show me top-rated noise-cancelling headphones for work"*\n- 📦 *"What is the 7-day doorstep replacement policy?"*\n- 🏷️ *"What coupon codes or discounts are available?"*\n\n> 💡 **Store Highlight**: All prepaid orders over ₹999 qualify for Free Standard Shipping across India with full brand manufacturer warranty.`,
       referenced_products: [],
       sources: ['BuySmart AI Shopping Assistant', 'Platform Capabilities Guide']
     };
@@ -185,7 +185,7 @@ function generateClientAssistantResponse(message: string, sessionId?: number): C
   if (q.includes('shipping') || q.includes('delivery') || q.includes('dispatch') || q.includes('courier') || q.includes('track')) {
     return {
       session_id: sessionId || Date.now(),
-      reply: `### BuySmart Express Air Shipping & Delivery\n\n- **Free Shipping**: Every prepaid order over **₹499** qualifies for 100% Free Express Shipping across India.\n- **Same-Day Dispatch**: Orders confirmed before 4:00 PM IST are dispatched on the same day from our nearest fulfillment hub.\n- **Metro Timelines**: Delhi NCR, Mumbai, Bengaluru, Hyderabad, and Chennai arrive within **24–48 hours**.\n- **National Coverage**: All other pin codes are serviced in **2–4 business days** via Blue Dart, Delhivery, and express air couriers.\n- **Live Tracking**: Instant tracking link sent via SMS and WhatsApp as soon as your package leaves our warehouse.`,
+      reply: `### BuySmart Express Air Shipping & Delivery\n\n- **Free Shipping**: Every prepaid order over **₹999** qualifies for Free Standard Shipping across India.\n- **Same-Day Dispatch**: Orders confirmed before 4:00 PM IST are dispatched on the same day from our nearest fulfillment hub.\n- **Metro Timelines**: Delhi NCR, Mumbai, Bengaluru, Hyderabad, and Chennai arrive within **24–48 hours**.\n- **National Coverage**: All other pin codes are serviced in **2–4 business days** via Blue Dart, Delhivery, and express air couriers.\n- **Live Tracking**: Instant tracking link sent via SMS and WhatsApp as soon as your package leaves our warehouse.`,
       referenced_products: [],
       sources: ['Logistics & Express Delivery SLAs']
     };
@@ -214,7 +214,7 @@ function generateClientAssistantResponse(message: string, sessionId?: number): C
     const deals = SEED_PRODUCTS.slice(0, 3);
     return {
       session_id: sessionId || Date.now(),
-      reply: `### Active Store Offers & Discounts\n\n- 🏷️ **Coupon BUYSMART10**: Apply code \`BUYSMART10\` in your bag for an instant **10% discount** on your entire cart.\n- 🚚 **Free Express Shipping**: Automatically applied on all orders above ₹499.\n- 💳 **UPI Instant Cashback**: Flat 0% gateway fees with instant UPI checkout.\n\nHere are some of our top trending deals with maximum savings today:`,
+      reply: `### Active Store Offers & Discounts\n\n- 🏷️ **Coupon BUYSMART10**: Apply code \`BUYSMART10\` in your bag for an instant **10% discount** on your entire cart.\n- 🚚 **Free Standard Shipping**: Automatically applied on all orders above ₹999.\n- 💳 **UPI Instant Cashback**: Flat 0% gateway fees with instant UPI checkout.\n\nHere are some of our top trending deals with maximum savings today:`,
       referenced_products: deals.map(p => ({
         id: p.id,
         name: p.name,
@@ -310,16 +310,16 @@ function generateClientAssistantResponse(message: string, sessionId?: number): C
 
   // Detect budget keywords (e.g. "under 60000", "under 25k", "under ₹50,000", "under 1 lakh")
   let budget: number | undefined;
-  const budgetMatch = q.match(/under\s+(?:rs\.?|inr|₹)?\s*(\d+)(?:k|,\d+)?/i);
+  const budgetMatch = q.match(/(?:under|below|within|up\s*to)\s*(?:rs\.?|inr|₹)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:(k|thousand|lakhs?|l)\b)?/i);
   if (budgetMatch) {
-    let raw = budgetMatch[1];
-    if (q.includes(raw + 'k')) {
-      budget = parseInt(raw, 10) * 1000;
-    } else {
-      budget = parseInt(raw.replace(/,/g, ''), 10);
+    let val = parseFloat(budgetMatch[1].replace(/,/g, ''));
+    const mult = (budgetMatch[2] || '').toLowerCase();
+    if (mult === 'k' || mult === 'thousand') {
+      val *= 1000;
+    } else if (mult === 'lakh' || mult === 'lakhs' || mult === 'l') {
+      val *= 100000;
     }
-  } else if (q.includes('under 1 lakh') || q.includes('under 1lakh') || q.includes('under 100k')) {
-    budget = 100000;
+    budget = val;
   }
 
   if (budget) {

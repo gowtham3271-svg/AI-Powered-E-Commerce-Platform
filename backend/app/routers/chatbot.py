@@ -6,9 +6,16 @@ from app.models.chat import ChatSession, ChatMessage
 from app.schemas.chat import ChatAskRequest, ChatAskResponse, ChatSessionOut, ChatMessageOut, ReferencedProductOut
 from app.services.rag_service import RAGService
 from app.services.recommendation_service import RecommendationService
+from app.services.shopping_graph import get_graph_metadata
 from app.routers.auth import get_optional_user, get_current_user
 
 router = APIRouter(prefix="/api/chat", tags=["AI Shopping Assistant"])
+
+
+@router.get("/graph")
+def get_workflow_graph():
+    """Returns the LangGraph StateGraph architecture, active models, and Mermaid diagram."""
+    return get_graph_metadata()
 
 def _format_chat_message(m: ChatMessage) -> ChatMessageOut:
     return ChatMessageOut(
@@ -25,9 +32,10 @@ def ask_assistant(
     optional_user=Depends(get_optional_user)
 ):
     """
-    Primary RAG endpoint:
-    Processes user queries, retrieves vector chunks and live SQL product information,
-    and returns a factual response with grounded product references and source citations.
+    Primary LangGraph + LangChain RAG endpoint:
+    Routes user queries through the StateGraph (intent classification -> conditional
+    retrieval -> LangChain Gemini synthesis -> grounding validation) and returns
+    factual answers with verified product cards, citations, and graph trace steps.
     """
     user_id = optional_user.id if optional_user else None
     result = RAGService.answer_query(

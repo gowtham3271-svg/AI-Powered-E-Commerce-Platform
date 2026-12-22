@@ -70,6 +70,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         message: res.reply,
         referenced_products: res.referenced_products,
         sources: res.sources,
+        intent: res.intent,
+        model_used: res.model_used,
+        graph_steps: res.graph_steps,
       };
       setMessages(prev => [...prev, asstMsg]);
     } catch (err: any) {

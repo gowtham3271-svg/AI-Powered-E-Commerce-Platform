@@ -14,6 +14,10 @@ _KEYWORD_SYNONYMS: Dict[str, List[str]] = {
     "machine learning": ["machine learning", "ml", "rtx", "gpu"],
     "coding": ["programming", "coding", "developer", "development", "software"],
     "programming": ["programming", "coding", "developer", "development", "software"],
+    "student": ["student", "college", "coursework", "coding", "programming", "budget"],
+    "college": ["college", "student", "coursework", "coding", "programming"],
+    "fitness": ["fitness", "sports", "running", "gps", "heart rate", "health"],
+    "running": ["running", "gps", "fitness", "sports", "marathon"],
     "anc": ["anc", "noise cancel"],
     "noise cancelling": ["noise cancelling", "noise canceling", "anc"],
     "oled": ["oled", "amoled", "poled"],
@@ -45,31 +49,50 @@ class RecommendationService:
         lower = query.lower()
 
         # 1. Budget extraction (require word boundary after multiplier so 'l' never matches 'laptop')
-        budget_match = re.search(
-            r'(?:under|below|less than|within|budget(?:\s+of)?|max(?:imum)?|up\s*to|around)'
-            r'\s*(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:(k|thousand|lakhs?|l)\b)?',
+        range_match = re.search(
+            r'between\s*(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:(k|thousand|lakhs?|l)\b)?'
+            r'\s*(?:and|to|-)\s*(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:(k|thousand|lakhs?|l)\b)?',
             lower,
         )
-        if budget_match:
-            val_str = budget_match.group(1).replace(",", "")
-            val = float(val_str)
-            multiplier = budget_match.group(2)
-            if multiplier in ("k", "thousand"):
-                val *= 1000
-            elif multiplier in ("lakh", "lakhs", "l"):
-                val *= 100000
-            intent["max_budget"] = val
+        if range_match:
+            def _scale(num_str: str, mult: Optional[str]) -> float:
+                v = float(num_str.replace(",", ""))
+                if mult in ("k", "thousand"):
+                    return v * 1000
+                if mult in ("lakh", "lakhs", "l"):
+                    return v * 100000
+                return v
+
+            low_val = _scale(range_match.group(1), range_match.group(2))
+            high_val = _scale(range_match.group(3), range_match.group(4))
+            intent["min_budget"] = min(low_val, high_val)
+            intent["max_budget"] = max(low_val, high_val)
+        else:
+            budget_match = re.search(
+                r'(?:under|below|less than|within|budget(?:\s+of)?|max(?:imum)?|up\s*to|around)'
+                r'\s*(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d+)?)\s*(?:(k|thousand|lakhs?|l)\b)?',
+                lower,
+            )
+            if budget_match:
+                val_str = budget_match.group(1).replace(",", "")
+                val = float(val_str)
+                multiplier = budget_match.group(2)
+                if multiplier in ("k", "thousand"):
+                    val *= 1000
+                elif multiplier in ("lakh", "lakhs", "l"):
+                    val *= 100000
+                intent["max_budget"] = val
 
         # 2. Category extraction using word boundaries
         category_map = {
             "smartphone": ["smartphone", "phone", "mobile", "android", "iphone"],
             "laptop": ["laptop", "notebook", "macbook", "ultrabook", "pc", "computer"],
-            "headphones": ["headphone", "earphone", "earbud", "airpods", "headset", "audio"],
+            "headphones": ["headphone", "earphone", "earbud", "airpod", "headset", "audio"],
             "smartwatch": ["smartwatch", "watch", "fitness tracker"],
             "accessories": ["charger", "mouse", "ssd", "cable", "adapter", "hub", "keyboard"],
         }
         for cat_name, aliases in category_map.items():
-            if any(re.search(rf'\b{re.escape(alias)}s?\b', lower) for alias in aliases):
+            if any(re.search(rf'\b{re.escape(alias)}(?:es|s)?\b', lower) for alias in aliases):
                 intent["category_hint"] = cat_name
                 break
 
@@ -89,7 +112,8 @@ class RecommendationService:
         # 4. Keyword attributes
         feature_keywords = [
             "gaming", "battery", "camera", "lightweight", "programming", "coding",
-            "machine learning", "ml", "fast charging", "anc", "noise cancelling",
+            "machine learning", "ml", "student", "college", "fitness", "running",
+            "fast charging", "anc", "noise cancelling",
             "16gb", "512gb", "oled", "amoled", "rtx", "5g", "gps", "mechanical",
             "ssd", "usb-c", "gan",
         ]
@@ -143,12 +167,15 @@ class RecommendationService:
     def get_recommendations(
         db: Session,
         query: str,
-        limit: int = 4
+        limit: int = 4,
+        strict_relevance: bool = False,
     ) -> Tuple[List[Product], Dict[str, Any]]:
         """
         Hybrid recommendation engine:
-        1. Filters candidate products by SQL constraints (budget, category, in-stock).
+        1. Filters candidate products by SQL constraints (budget, category, brand).
         2. Scores products by semantic text relevance using embeddings and keyword matches.
+        When `strict_relevance=True`, avoids falling back to unrelated categories/items
+        when explicit constraints produce zero matches.
         """
         intent = RecommendationService.parse_query_intent(query)
 
@@ -166,16 +193,38 @@ class RecommendationService:
                 )
             )
 
-        # Apply budget filter
-        if intent["max_budget"]:
+        # Apply budget filters
+        if intent["min_budget"] is not None:
+            stmt = stmt.filter(Product.price >= intent["min_budget"] * 0.95)
+        if intent["max_budget"] is not None:
             # Give a small 5% tolerance in case there is a standout product just slightly above
             stmt = stmt.filter(Product.price <= intent["max_budget"] * 1.05)
 
-        candidates = stmt.all()
+        # Filter explicitly requested brand(s) when present
+        if intent["brand_hints"]:
+            brand_clauses = []
+            for b in intent["brand_hints"]:
+                brand_clauses.append(Product.brand.ilike(f"%{b}%"))
+                if b == "redmi":
+                    brand_clauses.append(Product.name.ilike("%redmi%"))
+            brand_stmt = stmt.filter(or_(*brand_clauses))
+            brand_matches = brand_stmt.all()
+            if brand_matches:
+                candidates = brand_matches
+            elif strict_relevance and not intent["category_hint"]:
+                return [], intent
+            else:
+                candidates = stmt.all()
+        else:
+            candidates = stmt.all()
+
         if not candidates:
-            # Fallback to all products within budget regardless of category
+            if strict_relevance and (intent["category_hint"] or intent["brand_hints"]):
+                return [], intent
             if intent["max_budget"]:
                 candidates = db.query(Product).filter(Product.price <= intent["max_budget"]).all()
+            elif not strict_relevance:
+                candidates = db.query(Product).all()
             else:
                 candidates = db.query(Product).all()
 
@@ -183,9 +232,15 @@ class RecommendationService:
             return [], intent
 
         query_vec, prod_vecs = RecommendationService._get_product_embeddings(query, candidates)
+        stop_tokens = {
+            "for", "and", "the", "with", "under", "below", "between", "around",
+            "best", "good", "top", "which", "what", "compare", "need", "want",
+            "show", "suggest", "recommend", "give", "find", "buy", "looking",
+            "laptop", "laptops", "phone", "phones", "mobile", "smartphone",
+        }
         query_tokens = [
             tok for tok in re.findall(r'[a-z0-9\-]{3,}', query.lower())
-            if tok not in {"for", "and", "the", "with", "under", "best", "which", "what", "compare", "need", "want"}
+            if tok not in stop_tokens
         ]
 
         scored_products = []
@@ -194,10 +249,12 @@ class RecommendationService:
             sim = EmbeddingService.compute_cosine_similarity(query_vec, prod_vec)
 
             bonus = 0.0
+            lexical_hit = False
             for kw in intent["keywords"]:
                 terms = _KEYWORD_SYNONYMS.get(kw, [kw])
                 if any(t in prod_text_lower for t in terms):
                     bonus += 0.15
+                    lexical_hit = True
 
             if p.stock_quantity > 0:
                 bonus += 0.05
@@ -206,18 +263,29 @@ class RecommendationService:
                 p_brand = p.brand.lower()
                 if any(b in p_brand or (b == "redmi" and "xiaomi" in p_brand) for b in intent["brand_hints"]):
                     bonus += 0.35
+                    lexical_hit = True
 
             # Boost direct product name token hits (helps exact comparisons & named lookups)
             name_lower = p.name.lower()
             for tok in query_tokens:
                 if tok in name_lower:
                     bonus += 0.18
+                    lexical_hit = True
+                elif tok in prod_text_lower:
+                    bonus += 0.08
+                    lexical_hit = True
 
             total_score = sim + bonus
-            scored_products.append((total_score, p))
+            scored_products.append((total_score, sim, lexical_hit, p))
+
+        # In strict mode, if user gave no category/brand/budget, require an actual lexical or strong semantic match
+        if strict_relevance and not intent["category_hint"] and not intent["brand_hints"] and not intent["max_budget"] and not intent["keywords"]:
+            scored_products = [item for item in scored_products if item[2] or item[1] >= 0.35]
+            if not scored_products:
+                return [], intent
 
         scored_products.sort(key=lambda x: x[0], reverse=True)
-        recommended = [p for _, p in scored_products[:limit]]
+        recommended = [p for _, _, _, p in scored_products[:limit]]
         return recommended, intent
 
     @staticmethod

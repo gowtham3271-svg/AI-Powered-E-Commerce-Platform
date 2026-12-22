@@ -89,6 +89,9 @@ export interface ChatMessage {
   created_at?: string;
   referenced_products?: ReferencedProduct[];
   sources?: string[];
+  intent?: string;
+  model_used?: string;
+  graph_steps?: string[];
 }
 
 export interface ChatSession {
@@ -105,6 +108,9 @@ export interface ChatAskResponse {
   sources: string[];
   detected_budget?: number;
   detected_category?: string;
+  intent?: string;
+  model_used?: string;
+  graph_steps?: string[];
 }
 
 export interface ProductComparison {

@@ -89,17 +89,8 @@ class RAGService:
     @staticmethod
     def _build_lc_history(history: Optional[List[Tuple[str, str]]]) -> List[Any]:
         """Converts (role, message) tuples into LangChain message objects."""
-        if not history:
-            return []
-        from langchain_core.messages import AIMessage, HumanMessage
-
-        lc_messages: List[Any] = []
-        for role, content in history:
-            if role == "user":
-                lc_messages.append(HumanMessage(content=content))
-            elif role == "assistant":
-                lc_messages.append(AIMessage(content=content))
-        return lc_messages
+        from app.services.shopping_graph import build_lc_history
+        return build_lc_history(history)
 
     @staticmethod
     def call_gemini_llm(
@@ -108,54 +99,17 @@ class RAGService:
         system_prompt: Optional[str] = None,
         history: Optional[List[Tuple[str, str]]] = None,
     ) -> Optional[str]:
-        """Invokes Google Gemini via LangChain ChatGoogleGenerativeAI with automatic model fallback."""
-        api_key = (settings.GEMINI_API_KEY or "").strip()
-        if not api_key or api_key.startswith("your_"):
-            return None
+        """Invokes Google Gemini via LangChain LCEL (REST transport + active model fallback)."""
+        from app.services.shopping_graph import invoke_langchain_gemini
 
-        candidate_models = []
-        for m in [settings.GEMINI_MODEL, "gemini-2.5-flash", "gemini-1.5-flash", "gemini-2.0-flash", "gemini-3.5-flash"]:
-            if m and m not in candidate_models:
-                candidate_models.append(m)
-
-        try:
-            from langchain_google_genai import ChatGoogleGenerativeAI
-            from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-            from langchain_core.output_parsers import StrOutputParser
-
-            sys_text = system_prompt or (
-                "You are BuySmart's expert AI Shopping Assistant. "
-                "Answer factually using only the grounded database context provided."
-            )
-            chat_prompt = ChatPromptTemplate.from_messages([
-                ("system", "{system_instruction}"),
-                MessagesPlaceholder(variable_name="history"),
-                ("human", "{user_input}"),
-            ])
-            lc_history = RAGService._build_lc_history(history)
-
-            for model_name in candidate_models:
-                try:
-                    llm = ChatGoogleGenerativeAI(
-                        model=model_name,
-                        google_api_key=api_key,
-                        temperature=0.2,
-                        max_retries=1,
-                        timeout=15,
-                    )
-                    chain = chat_prompt | llm | StrOutputParser()
-                    reply = chain.invoke({
-                        "system_instruction": sys_text,
-                        "history": lc_history,
-                        "user_input": prompt,
-                    })
-                    if reply and reply.strip():
-                        return reply.strip()
-                except Exception as model_err:
-                    print(f"LangChain Gemini error ({model_name}): {model_err}")
-        except Exception as e:
-            print(f"LangChain Gemini setup error: {e}")
-        return None
+        sys_text = system_prompt or (
+            "You are BuySmart's expert AI Shopping Assistant. "
+            "Answer factually using only the grounded database context provided."
+        )
+        reply, _model_used = invoke_langchain_gemini(
+            prompt, system_prompt=sys_text, history=history
+        )
+        return reply
 
     @staticmethod
     def _product_display_name(product: Product) -> str:
@@ -248,14 +202,14 @@ class RAGService:
         user_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """
-        Complete End-to-End RAG execution:
-        1. Manage ChatSession and log user message.
-        2. Retrieve relevant document chunks.
-        3. Retrieve live product candidates via Recommendation Engine.
-        4. Assemble Grounded Prompt.
-        5. Invoke Gemini LLM (or robust local synthesis).
-        6. Persist Assistant response and return structured payload.
+        End-to-End LangGraph + LangChain RAG execution:
+        1. Manage ChatSession and load recent turns for multi-turn memory.
+        2. Persist user message in PostgreSQL.
+        3. Run the compiled LangGraph StateGraph (classify -> route -> retrieve -> generate -> validate).
+        4. Persist assistant reply and return structured grounded payload with trace metadata.
         """
+        from app.services.shopping_graph import get_shopping_graph
+
         # Ensure session exists and belongs to the caller (if owned)
         session = None
         if session_id:
@@ -285,93 +239,52 @@ class RAGService:
         db.add(user_msg)
         db.commit()
 
-        # 1. Hybrid recommendation
-        matching_products, intent = RecommendationService.get_recommendations(db, query, limit=3)
-
-        # 2. Vector chunk retrieval & relevance filtering
-        raw_chunks = cls.retrieve_chunks(db, query, top_k=4)
-        min_sim = 0.20 if not matching_products else 0.35
-        retrieved_chunks = [(ch, sc) for ch, sc in raw_chunks if sc >= min_sim]
-        if not retrieved_chunks and raw_chunks and not matching_products:
-            retrieved_chunks = raw_chunks[:2]
-
-        # Collect source titles & document types
-        sources = set()
-        doc_types: Dict[int, str] = {}
-        for ch, _ in retrieved_chunks:
-            doc = db.query(Document).filter(Document.id == ch.document_id).first()
-            if doc:
-                sources.add(doc.title)
-                doc_types[doc.id] = doc.document_type
-
-        if matching_products:
-            sources.add("BuySmart Verified Product Catalog")
-
-        # 3. Grounded Context Construction
-        fallback_reply = cls.generate_grounded_response(
-            query, retrieved_chunks, matching_products, intent, doc_types=doc_types
+        # Execute compiled LangGraph workflow (DB session passed via RunnableConfig so state stays serializable)
+        initial_state = {
+            "query": query,
+            "chat_history": chat_history,
+            "user_id": user_id,
+            "session_id": session.id,
+            "graph_steps": [],
+            "sources": [],
+            "matched_products": [],
+            "retrieved_chunks": [],
+        }
+        result_state = get_shopping_graph().invoke(
+            initial_state,
+            config={"configurable": {"db": db}},
         )
-        
-        # Format prompt for LangChain Gemini chat model
-        products_context = []
-        for p in matching_products:
-            disp_name = cls._product_display_name(p)
-            products_context.append(
-                f"- Product ID: {p.id}, Display Name: {disp_name}, Brand: {p.brand}, Price: ₹{p.price:,.2f}, Stock: {p.stock_quantity}, Description: {p.description}, Specs: {p.specifications}"
-            )
-        products_text = "\n".join(products_context) if products_context else "None"
 
-        chunks_text = "\n\n".join([f"[Source: Chunk {ch.id}]: {ch.chunk_text}" for ch, _ in retrieved_chunks]) or "None"
-
-        system_prompt = """You are BuySmart's expert AI Shopping Assistant. Answer the customer's shopping question factually, concisely, and politely in Markdown.
-
-RULES:
-1. NEVER invent product prices, stock availability, specifications, or store policies. Rely ONLY on the LIVE DATABASE PRODUCTS and KNOWLEDGE BASE & POLICY CHUNKS provided below.
-2. If recommending products, explain WHY they fit the customer's request, highlight key specs, and note advantages and trade-offs.
-3. Mention prices in Indian Rupees (₹).
-4. Respect customer budget constraints strictly.
-5. Link every referenced product using the exact Markdown format [Display Name](#product-ID), e.g., [ASUS TUF Gaming F15](#product-2).
-6. If the customer asks a store policy/return/warranty/shipping question and no products are listed, answer directly from the policy chunks without inventing product recommendations."""
-
-        user_prompt = f"""USER QUESTION:
-{query}
-
-LIVE DATABASE PRODUCTS (Strict Ground Truth):
-{products_text}
-
-KNOWLEDGE BASE & POLICY CHUNKS:
-{chunks_text}
-
-Provide a well-structured, grounded answer in Markdown:"""
-
-        # Call LangChain ChatGoogleGenerativeAI or fall back to deterministic grounded synthesis
-        llm_reply = cls.call_gemini_llm(user_prompt, system_prompt=system_prompt, history=chat_history)
-        final_reply = llm_reply if llm_reply else fallback_reply
+        final_reply = result_state.get("final_reply") or "How can I help you shop at BuySmart today?"
+        parsed = result_state.get("parsed_intent") or {}
 
         # Persist assistant turn
         asst_msg = ChatMessage(session_id=session.id, role="assistant", message=final_reply)
         db.add(asst_msg)
         db.commit()
 
-        # Build referenced products response
+        # Format referenced products cleanly for the API schema
         ref_products = []
-        for p in matching_products:
+        for p in (result_state.get("matched_products") or []):
             ref_products.append({
-                "id": p.id,
-                "name": p.name,
-                "brand": p.brand,
-                "price": p.price,
-                "stock_quantity": p.stock_quantity,
-                "image_url": p.image_url,
-                "specifications": p.specs_dict,
-                "reason": f"Matches query requirements within target price range."
+                "id": p["id"],
+                "name": p["name"],
+                "brand": p["brand"],
+                "price": p["price"],
+                "stock_quantity": p["stock_quantity"],
+                "image_url": p.get("image_url"),
+                "specifications": p.get("specifications"),
+                "reason": p.get("reason") or "Matches your query requirements.",
             })
 
         return {
             "session_id": session.id,
             "reply": final_reply,
             "referenced_products": ref_products,
-            "sources": list(sources),
-            "detected_budget": intent.get("max_budget"),
-            "detected_category": intent.get("category_hint")
+            "sources": result_state.get("sources") or [],
+            "detected_budget": parsed.get("max_budget"),
+            "detected_category": parsed.get("category_hint"),
+            "intent": result_state.get("intent"),
+            "model_used": result_state.get("model_used"),
+            "graph_steps": result_state.get("graph_steps") or [],
         }

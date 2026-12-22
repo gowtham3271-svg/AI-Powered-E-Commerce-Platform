@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from app.schemas.product import ProductOut
 
 class ReferencedProductOut(BaseModel):
@@ -14,8 +14,16 @@ class ReferencedProductOut(BaseModel):
     reason: Optional[str] = None
 
 class ChatAskRequest(BaseModel):
-    message: str = Field(..., min_length=1)
+    message: str = Field(..., min_length=1, max_length=2000)
     session_id: Optional[int] = None
+
+    @field_validator("message")
+    @classmethod
+    def strip_non_empty(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Message cannot be empty or whitespace")
+        return cleaned
 
 class ChatAskResponse(BaseModel):
     session_id: int
@@ -24,6 +32,9 @@ class ChatAskResponse(BaseModel):
     sources: List[str] = []
     detected_budget: Optional[float] = None
     detected_category: Optional[str] = None
+    intent: Optional[str] = None
+    model_used: Optional[str] = None
+    graph_steps: List[str] = []
 
 class ChatMessageOut(BaseModel):
     id: int

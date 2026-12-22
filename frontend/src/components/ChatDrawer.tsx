@@ -82,11 +82,46 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({ onNavigate }) => {
     const tokenRegex = /(\[[^\]]+\]\([^\)]+\)|\*\*.*?\*\*|\*[^*]+\*|`[^`]+`)/g;
     const parts = text.split(tokenRegex);
     return parts.map((part, i) => {
-      // Check for product link in markdown like [Display Name](#product-2) or [Display Name](/product/2)
+      // Check for product link or internal app route link (#orders, #login, #product-2)
       const linkMatch = part.match(/^\[([^\]]+)\]\(([^\)]+)\)$/);
       if (linkMatch) {
         const label = linkMatch[1];
-        const href = linkMatch[2];
+        const href = linkMatch[2].trim();
+
+        if (href === '#orders' || href === '/orders') {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                onNavigate('orders');
+                if (window.innerWidth < 768) closeChat();
+              }}
+              className="text-white underline decoration-neutral-500 hover:decoration-white underline-offset-2 font-bold inline-flex items-center gap-0.5 text-left transition-colors"
+            >
+              <span>{label}</span>
+              <ExternalLink size={11} className="inline shrink-0 opacity-70" />
+            </button>
+          );
+        }
+
+        if (href === '#login' || href === '/login') {
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => {
+                onNavigate('login');
+                if (window.innerWidth < 768) closeChat();
+              }}
+              className="text-white underline decoration-neutral-500 hover:decoration-white underline-offset-2 font-bold inline-flex items-center gap-0.5 text-left transition-colors"
+            >
+              <span>{label}</span>
+              <ExternalLink size={11} className="inline shrink-0 opacity-70" />
+            </button>
+          );
+        }
+
         const idMatch = href.match(/(?:#product-?|#product\/|\/product\/|#)(\d+)/i);
         let prodId = idMatch ? Number(idMatch[1]) : null;
 
@@ -111,6 +146,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({ onNavigate }) => {
             </button>
           );
         }
+        return <span key={i} className="text-white font-semibold">{label}</span>;
       }
       if (part.startsWith('**') && part.endsWith('**')) {
         return <strong key={i} className="text-white font-bold">{part.slice(2, -2)}</strong>;
@@ -125,50 +161,104 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({ onNavigate }) => {
     });
   };
 
-  // Format simple markdown into clean React elements
+  // Format simple markdown (including GFM tables) into clean React elements
   const formatMarkdown = (content: string) => {
     const lines = content.split('\n');
-    return lines.map((line, idx) => {
+    const elements: React.ReactNode[] = [];
+    let idx = 0;
+
+    while (idx < lines.length) {
+      const line = lines[idx];
+      const trimmed = line.trim();
+
+      // Detect Markdown tables (| header | header | followed by | --- | --- |)
+      if (
+        trimmed.startsWith('|') &&
+        trimmed.endsWith('|') &&
+        idx + 1 < lines.length &&
+        /^\|[\s:|\-]+\|$/.test(lines[idx + 1].trim())
+      ) {
+        const parseRow = (rowLine: string) =>
+          rowLine
+            .trim()
+            .replace(/^\|/, '')
+            .replace(/\|$/, '')
+            .split('|')
+            .map(cell => cell.trim());
+
+        const headers = parseRow(line);
+        const bodyRows: string[][] = [];
+        idx += 2;
+        while (idx < lines.length && lines[idx].trim().startsWith('|')) {
+          bodyRows.push(parseRow(lines[idx]));
+          idx++;
+        }
+
+        elements.push(
+          <div key={`table-${idx}`} className="my-2.5 overflow-x-auto rounded-lg border border-neutral-800">
+            <table className="w-full text-left text-[11px] border-collapse">
+              <thead>
+                <tr className="bg-black border-b border-neutral-800">
+                  {headers.map((h, hIdx) => (
+                    <th key={hIdx} className="px-2.5 py-1.5 font-black text-white whitespace-nowrap">
+                      {formatInline(h)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {bodyRows.map((row, rIdx) => (
+                  <tr key={rIdx} className="border-b border-neutral-800/70 last:border-b-0 odd:bg-neutral-950/40">
+                    {row.map((cell, cIdx) => (
+                      <td key={cIdx} className={`px-2.5 py-1.5 align-top ${cIdx === 0 ? 'font-bold text-neutral-200 whitespace-nowrap' : 'text-neutral-300'}`}>
+                        {formatInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+        continue;
+      }
+
       if (line.startsWith('### ')) {
-        return <h4 key={idx} className="text-sm font-black text-white mt-3 mb-1.5 uppercase tracking-wide">{formatInline(line.replace('### ', ''))}</h4>;
-      }
-      if (line.startsWith('## ')) {
-        return <h3 key={idx} className="text-base font-black text-white mt-3 mb-1.5 uppercase">{formatInline(line.replace('## ', ''))}</h3>;
-      }
-      if (line.startsWith('# ')) {
-        return <h3 key={idx} className="text-base font-black text-white mt-2 mb-1 uppercase">{formatInline(line.replace('# ', ''))}</h3>;
-      }
-      if (line.startsWith('> ')) {
-        return (
+        elements.push(<h4 key={idx} className="text-sm font-black text-white mt-3 mb-1.5 uppercase tracking-wide">{formatInline(line.replace('### ', ''))}</h4>);
+      } else if (line.startsWith('## ')) {
+        elements.push(<h3 key={idx} className="text-base font-black text-white mt-3 mb-1.5 uppercase">{formatInline(line.replace('## ', ''))}</h3>);
+      } else if (line.startsWith('# ')) {
+        elements.push(<h3 key={idx} className="text-base font-black text-white mt-2 mb-1 uppercase">{formatInline(line.replace('# ', ''))}</h3>);
+      } else if (line.startsWith('> ')) {
+        elements.push(
           <blockquote key={idx} className="border-l-2 border-white pl-3 py-1 my-2 text-xs text-neutral-300 bg-neutral-900/60 rounded-r">
             {formatInline(line.replace('> ', ''))}
           </blockquote>
         );
-      }
-      const trimmed = line.trimStart();
-      if (trimmed === '---' || trimmed === '***') {
-        return <hr key={idx} className="border-neutral-800 my-2.5" />;
-      }
-      if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
+      } else if (trimmed === '---' || trimmed === '***') {
+        elements.push(<hr key={idx} className="border-neutral-800 my-2.5" />);
+      } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
         const itemText = trimmed.substring(2);
-        return (
+        elements.push(
           <li key={idx} className="text-xs text-neutral-300 ml-4 list-disc leading-relaxed my-0.5">
             {formatInline(itemText)}
           </li>
         );
-      }
-      if (/^\d+\.\s+/.test(trimmed)) {
-        return (
+      } else if (/^\d+\.\s+/.test(trimmed)) {
+        elements.push(
           <p key={idx} className="text-xs text-neutral-200 leading-relaxed my-0.5 pl-1">
             {formatInline(trimmed)}
           </p>
         );
+      } else if (!trimmed) {
+        elements.push(<div key={idx} className="h-1.5" />);
+      } else {
+        elements.push(<p key={idx} className="text-xs text-neutral-300 leading-relaxed my-1">{formatInline(line)}</p>);
       }
-      if (!line.trim()) {
-        return <div key={idx} className="h-1.5" />;
-      }
-      return <p key={idx} className="text-xs text-neutral-300 leading-relaxed my-1">{formatInline(line)}</p>;
-    });
+      idx++;
+    }
+
+    return elements;
   };
 
   return (
@@ -211,7 +301,7 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({ onNavigate }) => {
                   <div className="flex items-center gap-1.5">
                     <h3 className="text-xs font-black uppercase tracking-wider text-white">BUYSMART AI ASSISTANT</h3>
                     <span className="text-[9px] px-1.5 py-0.2 rounded bg-neutral-800 text-neutral-300 font-mono font-bold uppercase">
-                      LIVE RAG
+                      LANGGRAPH RAG
                     </span>
                   </div>
                   <p className="text-[10px] text-neutral-400">Grounded in Relational Catalog & Knowledge Docs</p>
@@ -324,16 +414,25 @@ export const ChatDrawer: React.FC<ChatDrawerProps> = ({ onNavigate }) => {
                       </div>
                     )}
 
-                    {/* Sources Citations */}
-                    {msg.sources && msg.sources.length > 0 && (
+                    {/* Sources Citations & LangGraph Metadata */}
+                    {((msg.sources && msg.sources.length > 0) || msg.intent) && (
                       <div className="mt-2.5 pt-2 border-t border-neutral-800 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
                         <BookOpen size={11} className="text-neutral-400 shrink-0" />
                         <span>Sources:</span>
-                        {msg.sources.map((src, sIdx) => (
+                        {(msg.sources || []).map((src, sIdx) => (
                           <span key={sIdx} className="px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-300 font-mono text-[9px] border border-neutral-700">
                             {src}
                           </span>
                         ))}
+                        {msg.intent && (
+                          <span
+                            className="px-1.5 py-0.5 rounded bg-black text-neutral-400 font-mono text-[9px] border border-neutral-800"
+                            title={msg.graph_steps?.length ? `LangGraph path: ${msg.graph_steps.join(' → ')}` : undefined}
+                          >
+                            {msg.intent}
+                            {msg.model_used && msg.model_used !== 'deterministic-fallback' ? ` · ${msg.model_used}` : ''}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
