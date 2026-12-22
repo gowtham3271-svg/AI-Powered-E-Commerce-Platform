@@ -1,0 +1,14 @@
+# Exclude local docs, virtualenvs, tests, and dev scripts from Vercel deployments
+backend/venv/
+venv/
+backend/tests/
+dbms_docs/
+*.docx
+.playwright-mcp/
+.pytest_cache/
+.github/
+__pycache__/
+*.pyc
+run_*.ps1
+run_*.bat
+move_to_BuySmart.bat
